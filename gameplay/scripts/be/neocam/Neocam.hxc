@@ -84,13 +84,14 @@ class Neocam extends ScriptedModule {
         if (moving == null) throw "Neocam requires be.math.MovingVal";
         var camera:Dynamic = data.parent;
         var gameCamera:Bool = data.gameCamera == true;
-        var owner:Dynamic = PlayState.instance;
-        if (owner != null && camera != owner.camGame && camera != owner.camHUD) owner = null;
+        var owner:Dynamic = data.bridgeEnabled == true ? PlayState.instance : null;
+        if (!isPlayStateActive(owner) || camera == null || (camera != owner.camGame && camera != owner.camHUD)) owner = null;
+        var useBridge:Bool = owner != null;
         var make = function(value:Float = 0):Dynamic {
             return moving.scriptCall("new_MovingVal", [{cur: value}]);
         };
-        var x:Float = camera == null ? 0 : camera.scroll.x + (gameCamera ? camera.width * 0.5 : 0);
-        var y:Float = camera == null ? 0 : camera.scroll.y + (gameCamera ? camera.height * 0.5 : 0);
+        var x:Float = camera == null ? 0 : camera.scroll.x + (useBridge && gameCamera ? camera.width * 0.5 : 0);
+        var y:Float = camera == null ? 0 : camera.scroll.y + (useBridge && gameCamera ? camera.height * 0.5 : 0);
         if (data.startPosition != null) {
             x = number(data.startPosition.x, x);
             y = number(data.startPosition.y, y);
@@ -125,7 +126,7 @@ class Neocam extends ScriptedModule {
              * Whether the camera is a game camera (affected by song events).
              */
             gameCamera: gameCamera,
-            bridgeEnabled: data.bridgeEnabled == true,
+            bridgeEnabled: useBridge,
             lockFollowChar: false,
             cameraTarget: 0,
             cameraAngleNote: data.cameraAngleNote != false,
@@ -142,7 +143,7 @@ class Neocam extends ScriptedModule {
             shake: {x: make(), y: make()},
             offset: {x: make(), y: make()},
             offsetShake: {x: make(), y: make()},
-            angle: make(number(data.startAngle, oldAngle + (gameCamera ? oldScrollAngle : 0))),
+            angle: make(number(data.startAngle, oldAngle + (useBridge && gameCamera ? oldScrollAngle : 0))),
             /**
              * Shaking `MovingVal` for the camera's angle.
              */
@@ -254,20 +255,21 @@ class Neocam extends ScriptedModule {
         obj.apply = function():Void {
             var parent:Dynamic = obj.parent;
             if (!obj.exists || !obj.enabled || parent == null) return;
+            if (useBridge && !isBridgeActive(obj)) return;
             var angle:Float = obj.angle.applied + randomShake(obj.angleShake);
-            if (obj.gameCamera) {
+            if (!useBridge || obj.gameCamera) {
                 var zoom:Float = Math.max(0.0001, Math.abs(parent.zoom));
-                angle += obj.noteAngle.applied / (obj.noteAngleRelative ? zoom : 1);
+                if (obj.gameCamera) angle += obj.noteAngle.applied / (obj.noteAngleRelative ? zoom : 1);
                 var divisor:Float = obj.noteOffsetRelative ? zoom : 1;
-                parent.scroll.x = obj.position.x.applied - parent.width * 0.5
+                parent.scroll.x = obj.position.x.applied - (useBridge ? parent.width * 0.5 : 0)
                     + randomShake(obj.shake.x) + obj.offset.x.applied
                     + randomShake(obj.offsetShake.x) + obj.noteOffset.x.applied / divisor;
-                parent.scroll.y = obj.position.y.applied - parent.height * 0.5
+                parent.scroll.y = obj.position.y.applied - (useBridge ? parent.height * 0.5 : 0)
                     + randomShake(obj.shake.y) + obj.offset.y.applied
                     + randomShake(obj.offsetShake.y) + obj.noteOffset.y.applied / divisor;
                 parent.target = null;
             }
-            if (obj.gameCamera) {
+            if (useBridge && obj.gameCamera) {
                 if (parent.angle != 0) parent.angle = 0;
                 if (parent.scrollAngle != angle) parent.scrollAngle = angle;
             } else if (parent.angle != angle) parent.angle = angle;
@@ -285,7 +287,7 @@ class Neocam extends ScriptedModule {
             return paused;
         };
         obj.onSongEvent = function(event:Dynamic):Void {
-            if (obj.exists && obj.enabled && event != null && event.eventData != null) handleBridgeEvent(obj, event.eventData);
+            if (obj.enabled && event != null && event.eventData != null) handleBridgeEvent(obj, event.eventData);
         };
         obj.onUpdate = function():Void {
             updateCamera(obj, FlxG.elapsed);
@@ -294,8 +296,8 @@ class Neocam extends ScriptedModule {
             if (!obj.exists) return;
             obj.exists = false;
             for (value in values) value.destroy();
-            if (obj.parent != null) {
-                if (obj.gameCamera) obj.parent.scrollAngle = oldScrollAngle;
+            if (obj.parent != null && obj.parent.scroll != null) {
+                if (useBridge && obj.gameCamera) obj.parent.scrollAngle = oldScrollAngle;
                 obj.parent.angle = oldAngle;
                 obj.parent.followLerp = oldLerp;
                 obj.parent.target = oldTarget;
@@ -332,9 +334,24 @@ class Neocam extends ScriptedModule {
         return FlxG.random.float(-amount, amount);
     }
 
+    private function isPlayStateActive(ps:Dynamic):Bool {
+        if (ps == null || ps != PlayState.instance) return false;
+        var state:Dynamic = FlxG.state;
+        while (state != null) {
+            if (state == ps) return true;
+            state = state.subState;
+        }
+        return false;
+    }
+
+    private function isBridgeActive(obj:Dynamic):Bool {
+        if (obj == null || !obj.exists || !obj.bridgeEnabled || !isPlayStateActive(obj.owner)) return false;
+        return obj.parent != null && (obj.gameCamera ? obj.parent == obj.owner.camGame : obj.parent == obj.owner.camHUD);
+    }
+
     private function updateCamera(obj:Dynamic, elapsed:Float):Void {
         if (!obj.exists) return;
-        if (obj.owner != null && obj.owner != PlayState.instance) {
+        if (obj.bridgeEnabled && !isBridgeActive(obj)) {
             obj.destroy();
             return;
         }
@@ -351,12 +368,12 @@ class Neocam extends ScriptedModule {
 
     public function new_Bridge(?options:Dynamic):Dynamic {
         var ps:Dynamic = PlayState.instance;
-        if (ps == null) return null;
+        if (!isPlayStateActive(ps) || ps.camGame == null || ps.camHUD == null) return null;
         if (options == null) options = {};
         var i:Int = alive.length - 1;
         while (i >= 0) {
             var previous:Dynamic = alive[i];
-            if (previous.owner == ps && (previous.parent == ps.camGame || previous.parent == ps.camHUD)) previous.destroy();
+            if (previous.bridgeEnabled && previous.owner == ps && (previous.parent == ps.camGame || previous.parent == ps.camHUD)) previous.destroy();
             i--;
         }
         var scale:Float = number(options.rescalacion, 1);
@@ -427,6 +444,7 @@ class Neocam extends ScriptedModule {
     }
 
     private function moveBridge(obj:Dynamic, x:Float, y:Float, tween:Bool, steps:Float, ease:String, direction:String):Void {
+        if (!isBridgeActive(obj)) return;
         if (obj.lockFollowChar || obj.position.x.locked || obj.position.y.locked) return;
         var ps:Dynamic = obj.owner;
         if (ps != null) ps.cancelCameraFollowTween();
@@ -450,6 +468,7 @@ class Neocam extends ScriptedModule {
     }
 
     private function focusBridge(obj:Dynamic, target:Int, x:Float, y:Float, tween:Bool, steps:Float, ease:String, direction:String):Void {
+        if (!isBridgeActive(obj)) return;
         var ps:Dynamic = obj.owner;
         if (ps == null) return;
         if (target >= 0) {
@@ -473,6 +492,7 @@ class Neocam extends ScriptedModule {
     }
 
     private function handleBridgeEvent(obj:Dynamic, data:Dynamic):Bool {
+        if (!isBridgeActive(obj) || data == null) return false;
         var value:Dynamic = data.value;
         var ps:Dynamic = obj.owner;
         if (ps == null) return false;
@@ -551,8 +571,9 @@ class Neocam extends ScriptedModule {
     }
 
     public function centerCamera(obj:Dynamic, snap:Bool = false, duration:Float = 0, ease:String = "linear"):Void {
-        var ps:Dynamic = PlayState.instance;
-        if (obj == null || !obj.exists || ps == null || ps.currentStage == null) return;
+        if (!isBridgeActive(obj) || !obj.gameCamera) return;
+        var ps:Dynamic = obj.owner;
+        if (ps.currentStage == null) return;
         var dad:Dynamic = ps.currentStage.getDad();
         var bf:Dynamic = ps.currentStage.getBoyfriend();
         if (dad == null && bf == null) return;
@@ -580,15 +601,15 @@ class Neocam extends ScriptedModule {
         if (event == null || event.eventCanceled || event.note == null || event.note.noteData == null) return;
         var side:Int = event.note.noteData.getMustHitNote() ? 1 : 0;
         for (obj in alive) {
-            if (!obj.exists || !obj.enabled || !obj.gameCamera || obj.owner != PlayState.instance) continue;
-            if (obj.bridgeEnabled && obj.cameraTarget != side) continue;
+            if (!isBridgeActive(obj) || !obj.enabled || !obj.gameCamera) continue;
+            if (obj.cameraTarget != side) continue;
             obj.onNoteHit(event.note.direction, obj.cameraAngleNote);
         }
     }
 
     override public function onNoteMiss(event:Dynamic):Void {
         if (event == null || event.eventCanceled) return;
-        for (obj in alive) if (obj.exists && obj.gameCamera && obj.owner == PlayState.instance) obj.onPlayerMiss();
+        for (obj in alive) if (isBridgeActive(obj) && obj.gameCamera) obj.onPlayerMiss();
     }
 
     override public function onNoteGhostMiss(event:Dynamic):Void {
@@ -597,14 +618,14 @@ class Neocam extends ScriptedModule {
 
     override public function onStepHit(event:Dynamic):Void {
         if (event == null || event.step == null) return;
-        for (obj in alive) if (obj.exists && obj.owner != null && obj.owner == PlayState.instance) obj.stepHit(event.step);
+        for (obj in alive) if (isBridgeActive(obj)) obj.stepHit(event.step);
     }
 
     override public function onSongEvent(event:Dynamic):Void {
         if (event == null || event.eventData == null || event.eventCanceled) return;
         var handled:Bool = false;
         for (obj in alive) {
-            if (!obj.exists || !obj.enabled || obj.owner == null || obj.owner != PlayState.instance) continue;
+            if (!isBridgeActive(obj) || !obj.enabled) continue;
             if (handleBridgeEvent(obj, event.eventData)) handled = true;
         }
         if (handled) {
@@ -614,7 +635,12 @@ class Neocam extends ScriptedModule {
     }
 
     override public function onDestroy(event:Dynamic):Void {
-        while (alive.length > 0) alive[alive.length - 1].destroy();
+        var i:Int = alive.length - 1;
+        while (i >= 0) {
+            var obj:Dynamic = alive[i];
+            if (obj.bridgeEnabled) obj.destroy();
+            i--;
+        }
     }
 
     override public function onCreate(event:Dynamic):Void {
